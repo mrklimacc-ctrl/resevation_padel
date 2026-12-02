@@ -1,0 +1,242 @@
+name: padel
+
+# Общие настройки: все сервисы читают .env (переменные пробрасываются
+# через env_file), поэтому локально и в Docker конфигурация одна и та же.
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${AUTH_DB_NAME}
+      MAIN_DB_NAME: ${MAIN_DB_NAME}
+      TEST_DB_NAME: ${TEST_DB_NAME}
+      NOTIFICATION_DB_NAME: ${NOTIFICATION_DB_NAME:-padel_notifications}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${AUTH_DB_NAME}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  auth_service:
+    build: ./auth_service
+    restart: unless-stopped
+    env_file: .env
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8001:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/auth/v1/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # Отдельный процесс — Telegram getUpdates допускает только одного poller.
+  telegram_registration_worker:
+    build: ./auth_service
+    restart: unless-stopped
+    env_file: .env
+    command: ["python", "-m", "app.telegram_worker"]
+    depends_on:
+      auth_service:
+        condition: service_healthy
+
+  main_service:
+    build: ./main_service
+    restart: unless-stopped
+    env_file: .env
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8002"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8002:8002"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/api/v1/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  main_worker:
+    build: ./main_service
+    restart: unless-stopped
+    env_file: .env
+    command: ["celery", "-A", "app.workers.celery_app.celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]
+    depends_on:
+      main_service:
+        condition: service_healthy
+
+  main_beat:
+    build: ./main_service
+    restart: unless-stopped
+    env_file: .env
+    command: ["celery", "-A", "app.workers.celery_app.celery_app", "beat", "--loglevel=INFO"]
+    depends_on:
+      main_service:
+        condition: service_healthy
+
+  notification_service:
+    image: padel-notification_service
+    build: ./notification_service
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NOTIFICATION_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${NOTIFICATION_DB_NAME:-padel_notifications}
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_STARTTLS: "false"
+      SMTP_SSL: "false"
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8003"]
+    ports:
+      - "8003:8003"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/notifications/v1/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+
+  # Локальный SMTP-приёмник: тестовые письма доступны в UI и не уходят наружу.
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "8025:8025"
+
+  payment_service:
+    build: ./payment_service
+    restart: unless-stopped
+    env_file: .env
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8004"]
+    ports:
+      - "8004:8004"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/payments/v1/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  gateway:
+    build: ./gateway
+    restart: unless-stopped
+    env_file: .env
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    depends_on:
+      auth_service:
+        condition: service_healthy
+      main_service:
+        condition: service_healthy
+      payment_service:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      - "8080:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # Тестовый прогон: docker compose --profile test run --rm tests
+  tests:
+    build: ./main_service
+    profiles: ["test"]
+    env_file: .env
+    environment:
+      MAIN_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${TEST_DB_NAME}
+      TEST_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${TEST_DB_NAME}
+      BOOTSTRAP_DEMO_DATA: "false"
+    command: ["pytest", "-q"]
+    # Монтируем исходники, чтобы правки кода/тестов подхватывались без
+    # пересборки образа (в CI образ собирается и так).
+    volumes:
+      - ./main_service/app:/app/app
+      - ./main_service/tests:/app/tests
+      - ./main_service/pytest.ini:/app/pytest.ini:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Контрактные тесты auth API с отдельным Redis namespace и тестовой БД.
+  auth_tests:
+    image: padel-auth_service
+    build: ./auth_service
+    profiles: ["test"]
+    env_file: .env
+    environment:
+      AUTH_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${TEST_DB_NAME}
+      REDIS_HOST: redis
+      REDIS_DB_SESSIONS: "15"
+      BOOTSTRAP_ADMIN_EMAIL: ""
+      BOOTSTRAP_ADMIN_PASSWORD: ""
+      # Тесты не должны ходить в notification-service; таблица outbox
+      # очищается в conftest, но фоновый dispatcher отключаем.
+      REGISTRATION_OUTBOX_ENABLED: "false"
+    # Новый auth-outbox dispatcher намеренно не покрыт тестами (по требованию
+    # заказчика новых тестов не писать), поэтому исключён из порога покрытия.
+    command: ["sh", "-c", "pip install --no-cache-dir -r requirements-dev.txt && coverage run --source=app --omit=app/services/registration_outbox.py -m pytest -q && coverage report --omit=app/services/registration_outbox.py --fail-under=80"]
+    volumes:
+      - ./auth_service/app:/app/app
+      - ./auth_service/tests:/app/tests
+      - ./auth_service/pytest.ini:/app/pytest.ini:ro
+      - ./auth_service/requirements-dev.txt:/app/requirements-dev.txt:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:

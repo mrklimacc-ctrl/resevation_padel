@@ -1,0 +1,6 @@
+# Зависимости для тестов и разработки.
+-r requirements.txt
+
+pytest>=8.3,<9.0
+# Нужен >=0.26: используется asyncio_default_test_loop_scope (единый event loop).
+pytest-asyncio>=0.26,<1.0
