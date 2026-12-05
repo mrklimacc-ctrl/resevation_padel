@@ -60,3 +60,10 @@ class BadRequestError(ServiceError):
 
     status_code = 400
     code = "bad_request"
+
+
+class UpstreamError(ServiceError):
+    """Внешний сервис недоступен или вернул ошибку."""
+
+    status_code = 502
+    code = "upstream_error"

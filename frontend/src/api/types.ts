@@ -218,6 +218,34 @@ export interface AuditEntry {
   created_at: string;
 }
 
+export interface NotificationCopyRecipient {
+  channel: string;
+  recipient: string;
+}
+
+export interface NotificationCopy {
+  id: string;
+  event_id: string;
+  event_type: string;
+  kind: string;
+  subject: string;
+  text_body: string;
+  html_body: string | null;
+  payload: Record<string, unknown> | null;
+  recipients: NotificationCopyRecipient[] | null;
+  is_read: boolean;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface NotificationCopyList {
+  items: NotificationCopy[];
+  total: number;
+  unread: number;
+  limit: number;
+  offset: number;
+}
+
 export interface ErrorBody {
   code?: string;
   message?: string;

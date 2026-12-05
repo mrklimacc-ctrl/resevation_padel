@@ -16,6 +16,8 @@ import type {
   GroupResponse,
   HoldResponse,
   MyBookings,
+  NotificationCopy,
+  NotificationCopyList,
   PriceRule,
   PromoCode,
   TokenPair,
@@ -233,6 +235,26 @@ export const api = {
 
   adminDeletePromo: (promoId: string) =>
     http.request<void>(`/api/v1/admin/promo-codes/${promoId}`, { method: "DELETE" }),
+
+  // --- admin: notification copies ----------------------------------
+  adminNotificationCopies: (
+    params: {
+      is_read?: boolean;
+      event_type?: string;
+      kind?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ) => http.request<NotificationCopyList>(`/api/v1/admin/notification-copies${qs(params)}`),
+
+  adminNotificationCopy: (copyId: string) =>
+    http.request<NotificationCopy>(`/api/v1/admin/notification-copies/${copyId}`),
+
+  adminUpdateNotificationCopy: (copyId: string, isRead: boolean) =>
+    http.request<NotificationCopy>(`/api/v1/admin/notification-copies/${copyId}`, {
+      method: "PATCH",
+      body: { is_read: isRead },
+    }),
 
   // --- admin: audit -------------------------------------------------
   adminAudit: (params: { limit?: number; offset?: number } = {}) =>

@@ -23,6 +23,7 @@ from app.services.admin import AdminService
 from app.services.availability import AvailabilityService
 from app.services.bookings import BookingService
 from app.services.day_openings import DayOpeningService
+from app.services.notification_admin import NotificationAdminService
 from app.services.notifications import (
     NotificationCallbackService,
     NotificationDispatcherService,
@@ -86,6 +87,9 @@ class ServiceContainer:
         )
         self.notification_dispatcher = NotificationDispatcherService(session, self.outbox_repo)
         self.notification_callback = NotificationCallbackService(session, self.outbox_repo)
+        # Архив копий живёт в notification-БД, поэтому сервис только проксирует
+        # запросы и не использует основную сессию.
+        self.notification_admin_service = NotificationAdminService()
 
 
 def get_container(session: AsyncSession = Depends(get_session)) -> ServiceContainer:

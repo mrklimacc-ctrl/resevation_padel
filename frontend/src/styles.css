@@ -961,6 +961,25 @@ tbody tr:hover {
   word-break: break-all;
 }
 
+.notification-detail {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+  padding: 16px;
+}
+
+.notification-body {
+  margin: 12px 0 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font: inherit;
+  font-size: 0.86rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* --- адаптивность ------------------------------------------------- */
 @media (max-width: 760px) {
   .header-inner {

@@ -16,7 +16,7 @@ frontend, gateway, auth, main, notification, payment, PostgreSQL, Redis, Celery
   полноценный логаут и отзыв токенов.
 - **Frontend:** React 18 + Vite + TypeScript, обычный CSS, nginx.
 - **Уведомления:** email через Mailpit локально, Telegram Bot API; отдельная
-  БД статусов доставок и дедупликация.
+  БД статусов доставок, дедупликация и архив копий для админ-панели.
 - **Платежи:** заглушка payment-service с подписанным вебхуком.
 
 ## Быстрый старт
@@ -24,7 +24,6 @@ frontend, gateway, auth, main, notification, payment, PostgreSQL, Redis, Celery
 ```bash
 cp .env.example .env
 # при необходимости заполните TELEGRAM_BOT_NOTIFICATION_API_KEY
-# и числовой TELEGRAM_ADMIN_CHAT_ID
 docker compose up -d --build
 ```
 
@@ -39,6 +38,8 @@ docker compose up -d --build
 | Mailpit | http://localhost:8025 |
 
 Демо-администратор: `admin@padel.ge` / `Admin12345` (создаётся из `.env`).
+Админ-панель доступна по `/admin`, ссылка «Админка» появляется в шапке после
+входа пользователем с ролью `admin`.
 
 ## Структура
 
@@ -46,7 +47,7 @@ docker compose up -d --build
 auth_service/          регистрация, вход, JWT, Redis-сессии, Telegram-подтверждение
 gateway/               единая точка входа, проверка JWT/роли, CORS, Idempotency-Key
 main_service/          корты, слоты, брони, тарифы, промокоды, админка, Celery
-notification_service/  email/Telegram, шаблоны, дедупликация, статусы доставок
+notification_service/  email/Telegram, шаблоны, дедупликация, статусы, архив копий
 payment_service/       заглушка платежей и подписанный вебхук
 frontend/              SPA на React: главная, корт, checkout, кабинет, админка
 scripts/smoke_test.py  дымовой сценарий через gateway
@@ -85,8 +86,10 @@ docker/                init-скрипты PostgreSQL
 - Регистрация пишется в auth-outbox в одной транзакции с пользователем.
   Фоновый dispatcher auth-сервиса отправляет `user_registered` в
   notification-service; callback в main для этого события не вызывается.
-- Email уходит пользователю и копией на `ADMIN_EMAIL` (`klimacc@bk.ru`).
-  Telegram — пользователю (если есть `chat_id`) и копией администратору.
+- Email и Telegram уходят только конечному пользователю. Администраторские
+  копии не отправляются на зашитый `chat_id`/email: каждое событие и ошибка
+  доставки сохраняются в `notification_copies` в БД `padel_notifications`.
+  Админка читает их через `/api/v1/admin/notification-copies`.
 - В локальной среде письма перехватывает Mailpit и наружу не отправляет.
 
 ## Основные API
@@ -114,6 +117,10 @@ docker/                init-скрипты PostgreSQL
 - `POST /api/v1/admin/bookings/bulk-status`
 - `POST /api/v1/admin/bookings/{id}/resolve-penalty`
 - `POST /api/v1/admin/users/{id}/resolve-penalties`
+- `GET /api/v1/admin/notification-copies` — архив копий с фильтрами
+  `is_read`, `event_type`, `kind`, `limit`, `offset`
+- `GET /api/v1/admin/notification-copies/{id}` — полный текст копии
+- `PATCH /api/v1/admin/notification-copies/{id}` — отметка прочтения
 - CRUD кортов, тарифов, промокодов, управление днями, аудит.
 
 Внутренние `/api/v1/internal/*` через gateway недоступны (404).
@@ -128,8 +135,8 @@ docker/                init-скрипты PostgreSQL
 - `DEFAULT_SLOT_PRICE`, `BOOKING_BLOCK_PENALTY_THRESHOLD`,
   `IDEMPOTENCY_TTL_HOURS`
 - `REGISTRATION_OUTBOX_ENABLED`, `OUTBOX_DISPATCH_INTERVAL_SECONDS`
-- `SMTP_*`, `EMAIL_FROM`, `ADMIN_EMAIL`
-- `TELEGRAM_BOT_NOTIFICATION_API_KEY`, `TELEGRAM_ADMIN_CHAT_ID`
+- `SMTP_*`, `EMAIL_FROM`
+- `TELEGRAM_BOT_NOTIFICATION_API_KEY`
 
 Секреты из `.env` нельзя коммитить. Для production замените dev-пароли,
 `JWT_SECRET` и `SERVICE_WEBHOOK_SECRET`.
@@ -137,15 +144,15 @@ docker/                init-скрипты PostgreSQL
 ## Тесты
 
 ```bash
-# main: 20 тестов
+# main: 23 теста
 docker compose --profile test run --rm tests
 
 # auth: 61 тест, coverage с порогом 80%
-docker compose --profile test run --build --rm auth_tests
+docker compose --profile test run --rm auth_tests
 ```
 
-Текущие результаты: main — **20 passed**, auth — **61 passed**.
-Покрытие: main — **56%**, auth — **82%** (auth-outbox dispatcher исключён из
+Текущие результаты: main — **23 passed**, auth — **61 passed**.
+Покрытие: main — **65%**, auth — **82%** (auth-outbox dispatcher исключён из
 порога, так как новые тесты по требованию не писались).
 
 Проверка типов frontend:
@@ -160,8 +167,9 @@ npx tsc --noEmit
 
 - Payment-service — заглушка, реальный провайдер не подключён.
 - Mailpit перехватывает почту только локально.
-- Для Telegram-копии администратору нужен числовой `TELEGRAM_ADMIN_CHAT_ID`;
-  username `@moris_regard` через Bot API не адресуется.
+- Администраторские копии не отправляются во внешние каналы: они доступны
+  только в админ-панели на вкладке «Уведомления». Для отправки Telegram
+  пользователю нужен его числовой `chat_id`.
 - Alembic не используется: схема создаётся при старте сервисов и дополняется
   идемпотентными `ALTER TABLE` для dev-БД.
 - Frontend-тесты и E2E-тесты не добавлены; UI проверялся вручную.

@@ -19,6 +19,12 @@ from sqlalchemy import select, text
 from app.config import settings
 from app.database import SessionFactory, create_schema, dispose_engine
 from app.models import NotificationDelivery, NotificationRecipient
+from app.schemas import (
+    NotificationCopyListOut,
+    NotificationCopyOut,
+    NotificationCopyUpdate,
+)
+from app.services.copies import NotificationCopyService
 from app.services.delivery import BOOKING_EVENTS, dispatch_event
 
 logging.basicConfig(
@@ -65,10 +71,8 @@ def _admin_authorized(provided: str | None) -> bool:
 async def lifespan(app: FastAPI):
     """Подготавливает базу и HTTP-клиент на время работы сервиса."""
     await create_schema()
-    if settings.telegram_bot_notification_api_key and not settings.telegram_admin_chat_id:
-        logger.warning(
-            "Telegram-копия администратору отключена: не задан числовой TELEGRAM_ADMIN_CHAT_ID"
-        )
+    # ИЗМЕНЕНО: администраторская Telegram-копия больше не отправляется,
+    # поэтому проверять TELEGRAM_ADMIN_CHAT_ID при старте не нужно.
     app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0))
     try:
         yield
@@ -91,10 +95,81 @@ async def health() -> dict:
         "env": settings.env,
         "email_configured": bool(settings.smtp_host),
         "telegram_configured": bool(settings.telegram_bot_notification_api_key),
-        "telegram_admin_configured": bool(
-            settings.telegram_bot_notification_api_key and settings.telegram_admin_chat_id
-        ),
+        # ИЗМЕНЕНО: admin-копии теперь хранятся в notification_copies,
+        # отдельный telegram_admin_configured больше не нужен.
+        "copies_archive": True,
     }
+
+
+@app.get(
+    "/notifications/v1/admin/copies",
+    response_model=NotificationCopyListOut,
+    summary="Архив копий уведомлений",
+)
+async def list_notification_copies(
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+    is_read: bool | None = Query(default=None),
+    event_type: str | None = Query(default=None, max_length=50),
+    kind: str | None = Query(default=None, max_length=30),
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> NotificationCopyListOut:
+    """Возвращает копии уведомлений и служебные ошибки доставки."""
+    if not _admin_authorized(x_admin_key):
+        raise HTTPException(status_code=401, detail="Требуется ключ администратора")
+    rows, total, unread = await NotificationCopyService().list_copies(
+        limit=limit,
+        offset=offset,
+        is_read=is_read,
+        event_type=event_type,
+        kind=kind,
+    )
+    return NotificationCopyListOut(
+        items=[NotificationCopyOut.model_validate(row) for row in rows],
+        total=total,
+        unread=unread,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get(
+    "/notifications/v1/admin/copies/{copy_id}",
+    response_model=NotificationCopyOut,
+    summary="Копия уведомления по id",
+)
+async def get_notification_copy(
+    copy_id: uuid.UUID,
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+) -> NotificationCopyOut:
+    """Возвращает полный текст одной копии."""
+    if not _admin_authorized(x_admin_key):
+        raise HTTPException(status_code=401, detail="Требуется ключ администратора")
+    try:
+        row = await NotificationCopyService().get_copy(copy_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return NotificationCopyOut.model_validate(row)
+
+
+@app.patch(
+    "/notifications/v1/admin/copies/{copy_id}",
+    response_model=NotificationCopyOut,
+    summary="Отметить копию прочитанной",
+)
+async def update_notification_copy(
+    copy_id: uuid.UUID,
+    payload: NotificationCopyUpdate,
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+) -> NotificationCopyOut:
+    """Меняет признак прочтения копии."""
+    if not _admin_authorized(x_admin_key):
+        raise HTTPException(status_code=401, detail="Требуется ключ администратора")
+    try:
+        row = await NotificationCopyService().set_read(copy_id, payload.is_read)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return NotificationCopyOut.model_validate(row)
 
 
 @app.post("/notifications/v1/dispatch", status_code=202, summary="Принять outbox-событие")

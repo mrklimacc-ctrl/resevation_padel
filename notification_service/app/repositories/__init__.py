@@ -1,0 +1,1 @@
+"""Пакет репозиториев notification-service."""

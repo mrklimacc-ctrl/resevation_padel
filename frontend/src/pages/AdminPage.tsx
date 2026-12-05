@@ -5,16 +5,18 @@ import { useState } from "react";
 import { AdminAuditTab } from "./admin/AdminAuditTab";
 import { AdminBookingsTab } from "./admin/AdminBookingsTab";
 import { AdminDaysTab } from "./admin/AdminDaysTab";
+import { AdminNotificationsTab } from "./admin/AdminNotificationsTab";
 import { AdminPricesTab } from "./admin/AdminPricesTab";
 import { AdminPromosTab } from "./admin/AdminPromosTab";
 
-type TabId = "bookings" | "days" | "prices" | "promos" | "audit";
+type TabId = "bookings" | "days" | "prices" | "promos" | "notifications" | "audit";
 
 const TABS: Array<{ id: TabId; label: string }> = [
   { id: "bookings", label: "Брони" },
   { id: "days", label: "Дни" },
   { id: "prices", label: "Тарифы" },
   { id: "promos", label: "Промокоды" },
+  { id: "notifications", label: "Уведомления" },
   { id: "audit", label: "Аудит" },
 ];
 
@@ -28,8 +30,8 @@ export function AdminPage() {
         <p className="eyebrow">Администрирование</p>
         <h1>Панель клуба</h1>
         <p className="muted">
-          Брони, открытие дней, блокировка слотов, тарифы и промокоды. Все действия
-          записываются в журнал аудита.
+          Брони, открытие дней, блокировка слотов, тарифы, промокоды и архив
+          уведомлений. Все действия записываются в журнал аудита.
         </p>
         <div className="tabs">
           {TABS.map((item) => (
@@ -49,6 +51,7 @@ export function AdminPage() {
       {tab === "days" && <AdminDaysTab />}
       {tab === "prices" && <AdminPricesTab />}
       {tab === "promos" && <AdminPromosTab />}
+      {tab === "notifications" && <AdminNotificationsTab />}
       {tab === "audit" && <AdminAuditTab />}
     </div>
   );

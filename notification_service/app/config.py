@@ -33,11 +33,10 @@ class Settings(BaseSettings):
     smtp_ssl: bool = Field(default=False)
     email_from: str = Field(default="training_centre@padel.org")
     email_from_name: str = Field(default="Padel Centre")
-    admin_email: str = Field(default="klimacc@bk.ru")
 
+    # ИЗМЕНЕНО: admin_email и telegram_admin_chat_id удалены. Раньше на них
+    # уходили копии уведомлений; теперь копии хранятся в notification_copies.
     telegram_bot_notification_api_key: str | None = Field(default=None, min_length=1)
-    # Для личного чата Bot API принимает числовой chat_id, не @username.
-    telegram_admin_chat_id: str | None = Field(default=None)
     telegram_api_base_url: str = Field(default="https://api.telegram.org")
 
 

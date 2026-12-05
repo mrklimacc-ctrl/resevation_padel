@@ -21,6 +21,11 @@ from app.schemas.bookings import (
 from app.schemas.common import AuditOut
 from app.schemas.courts import CourtCreate, CourtOut, CourtUpdate
 from app.schemas.days import DayOpeningOut, DaysOut
+from app.schemas.notifications import (
+    NotificationCopyListOut,
+    NotificationCopyOut,
+    NotificationCopyUpdate,
+)
 from app.schemas.pricing import (
     PriceRuleCreate,
     PriceRuleOut,
@@ -398,6 +403,65 @@ async def admin_close_day(
     """Ручное закрытие дня (существующие брони сохраняются)."""
     item = await container.admin_service.close_day(principal, business_date)
     return DayOpeningOut.model_validate(item)
+
+
+# ----------------------------------------------------------------------
+# Архив уведомлений
+# ----------------------------------------------------------------------
+@router.get(
+    "/notification-copies",
+    response_model=NotificationCopyListOut,
+    summary="Копии уведомлений",
+)
+async def admin_notification_copies(
+    principal: UserPrincipal = AdminUser,
+    container: ServiceContainer = Depends(get_container),
+    is_read: bool | None = Query(default=None),
+    event_type: str | None = Query(default=None, max_length=50),
+    kind: str | None = Query(default=None, max_length=30),
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> NotificationCopyListOut:
+    """Отдаёт архив копий из отдельной notification-БД."""
+    return await container.notification_admin_service.list_copies(
+        principal,
+        limit=limit,
+        offset=offset,
+        is_read=is_read,
+        event_type=event_type,
+        kind=kind,
+    )
+
+
+@router.get(
+    "/notification-copies/{copy_id}",
+    response_model=NotificationCopyOut,
+    summary="Копия уведомления по id",
+)
+async def admin_notification_copy(
+    copy_id: uuid.UUID,
+    principal: UserPrincipal = AdminUser,
+    container: ServiceContainer = Depends(get_container),
+) -> NotificationCopyOut:
+    """Отдаёт полный текст одной копии уведомления."""
+    return await container.notification_admin_service.get_copy(principal, copy_id)
+
+
+@router.patch(
+    "/notification-copies/{copy_id}",
+    response_model=NotificationCopyOut,
+    summary="Отметить копию прочитанной",
+)
+async def admin_update_notification_copy(
+    copy_id: uuid.UUID,
+    payload: NotificationCopyUpdate,
+    principal: UserPrincipal = AdminUser,
+    container: ServiceContainer = Depends(get_container),
+) -> NotificationCopyOut:
+    """Меняет признак прочтения копии."""
+    return await container.notification_admin_service.set_read(
+        principal, copy_id, payload.is_read
+    )
 
 
 # ----------------------------------------------------------------------

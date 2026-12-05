@@ -11,10 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
 from app.database import SessionFactory
 from app.models import NotificationDelivery, NotificationRecipient
 from app.providers import DeliveryError, send_email, send_telegram
+from app.services.copies import NotificationCopyService
 from app.templates import NotificationContent, render_booking_event, render_registration_event
 
 logger = logging.getLogger("notification.delivery")
@@ -37,48 +37,43 @@ def _now() -> datetime:
 
 
 def _event_recipients(event: dict[str, Any], content: NotificationContent) -> list[dict[str, Any]]:
-    """Строит email-копии и настроенные Telegram-адресаты события."""
-    payload = event["payload"]
-    user = payload.get("user") or {}
-    user_email = str(user.get("email") or "").strip()
+    """Строит адресатов только конечного пользователя.
+
+    ИЗМЕНЕНО: раньше сюда добавлялись admin_email и telegram_admin_chat_id,
+    из-за чего копия уходила на зашитый адрес. Теперь копии сохраняются в
+    notification_copies и доступны через admin API, а внешние каналы
+    используются только для самого пользователя.
+
+    Старая логика (для истории):
     admin_email = settings.admin_email.strip()
     visible_to = user_email or admin_email
     visible_cc = admin_email if user_email and admin_email.lower() != user_email.lower() else None
+    for recipient in dict.fromkeys(value for value in (user_email, admin_email) if value):
+        ...
+    admin_chat_id = (settings.telegram_admin_chat_id or "").strip()
+    """
+    payload = event["payload"]
+    user = payload.get("user") or {}
+    user_email = str(user.get("email") or "").strip()
+    user_chat_id = str(user.get("telegram_chat_id") or "").strip()
     results: list[dict[str, Any]] = []
 
-    # Конверты независимы, хотя заголовки писем одинаковы: ошибка одного
-    # адресата не заставит повторно отправлять письмо уже получившему его.
-    for recipient in dict.fromkeys(value for value in (user_email, admin_email) if value):
+    # Конверты независимы: ошибка одного канала не заставит повторно
+    # отправлять уже доставленное сообщение в другой канал.
+    if user_email:
         results.append(
             {
                 "channel": "email",
-                "recipient": recipient,
+                "recipient": user_email,
                 "subject": content.subject,
                 "text_body": content.text,
                 "html_body": content.html,
-                "visible_to": visible_to,
-                "visible_cc": visible_cc,
-            }
-        )
-
-    admin_chat_id = (settings.telegram_admin_chat_id or "").strip()
-    if admin_chat_id:
-        results.append(
-            {
-                "channel": "telegram",
-                "recipient": admin_chat_id,
-                "subject": None,
-                "text_body": content.text,
-                "html_body": None,
-                "visible_to": None,
+                "visible_to": user_email,
                 "visible_cc": None,
             }
         )
 
-    # Поддержка пользовательского chat_id готова для будущего поля в auth.
-    # Сейчас main booking-события передают username, которого недостаточно.
-    user_chat_id = str(user.get("telegram_chat_id") or "").strip()
-    if user_chat_id and user_chat_id != admin_chat_id:
+    if user_chat_id:
         results.append(
             {
                 "channel": "telegram",
@@ -243,6 +238,10 @@ async def dispatch_event(event: dict[str, Any], http: httpx.AsyncClient) -> dict
         else render_booking_event(event_type, payload)
     )
     recipients = _event_recipients(event, content)
+    # ИЗМЕНЕНО: сначала архивируем копию для админ-панели, затем доставляем
+    # пользователю. Копия хранится даже при отсутствии получателя, чтобы
+    # администратор увидел проблемное событие.
+    await NotificationCopyService().store_event_copy(event, content, recipients)
     if not recipients:
         raise ValueError("Не задан ни один получатель уведомления")
 
@@ -264,10 +263,10 @@ async def dispatch_event(event: dict[str, Any], http: httpx.AsyncClient) -> dict
         )
 
     # Постоянный отказ и исчерпание retry-попыток фиксируются в журнале и
-    # отдельно сообщаются администратору через альтернативный канал.
+    # архивируются в notification_copies для разбора в админ-панели.
     attempt = max(1, int(event.get("attempt") or 1))
     if permanent or (failed and attempt >= 5):
-        await _notify_operator(event, rows, http)
+        await _notify_operator(event)
     return {
         "sent": results.count("sent"),
         "failed": failed,
@@ -280,10 +279,20 @@ async def dispatch_event(event: dict[str, Any], http: httpx.AsyncClient) -> dict
     }
 
 
-async def _notify_operator(
-    event: dict[str, Any], rows: list[NotificationDelivery], http: httpx.AsyncClient
-) -> None:
-    """Дедуплицирует служебное уведомление об ошибке и отправляет его админу."""
+async def _notify_operator(event: dict[str, Any]) -> None:
+    """Архивирует служебную ошибку доставки для админ-панели.
+
+    ИЗМЕНЕНО: раньше здесь создавалась запись email_alert/telegram_alert и
+    она отправлялась на ADMIN_EMAIL или TELEGRAM_ADMIN_CHAT_ID. Теперь
+    внешняя администраторская копия не отправляется: ошибка сохраняется в
+    notification_copies с kind=delivery_error и видна через admin API.
+
+    Старый код (для истории):
+    use_telegram = bool(settings.telegram_admin_chat_id) and "email" in failed_channels
+    channel = "telegram_alert" if use_telegram else "email_alert"
+    address = settings.telegram_admin_chat_id if use_telegram else settings.admin_email
+    ... insert(NotificationDelivery).values(channel=channel, recipient=str(address), ...)
+    """
     async with SessionFactory() as session:
         error_rows = list(
             (
@@ -297,45 +306,4 @@ async def _notify_operator(
         )
     if not error_rows:
         return
-    failed_channels = {row.channel for row in error_rows}
-    use_telegram = bool(settings.telegram_admin_chat_id) and "email" in failed_channels
-    channel = "telegram_alert" if use_telegram else "email_alert"
-    address = settings.telegram_admin_chat_id if use_telegram else settings.admin_email
-    detail_lines = [
-        f"{row.channel} → {row.recipient}: {row.last_error or 'повторная отправка не удалась'}"
-        for row in error_rows
-    ]
-    body = (
-        f"Ошибка доставки уведомления {event['event_id']} ({event['event_type']}).\n"
-        + "\n".join(detail_lines)
-        + "\nСобытие доступно в панели ошибок notification-service."
-    )[:4000]
-    async with SessionFactory() as session:
-        statement = (
-            insert(NotificationDelivery)
-            .values(
-                event_id=str(event["event_id"]),
-                event_type=str(event["event_type"]),
-                channel=channel,
-                recipient=str(address),
-                subject="Ошибка доставки уведомления",
-                text_body=body,
-                html_body=None,
-                visible_to=str(address) if channel == "email_alert" else None,
-                visible_cc=None,
-                status="pending",
-            )
-            .on_conflict_do_nothing(constraint="uq_notification_delivery_target")
-        )
-        await session.execute(statement)
-        await session.commit()
-        alert = (
-            await session.execute(
-                select(NotificationDelivery)
-                .where(NotificationDelivery.event_id == str(event["event_id"]))
-                .where(NotificationDelivery.channel == channel)
-                .where(NotificationDelivery.recipient == str(address))
-            )
-        ).scalar_one_or_none()
-    if alert is not None:
-        await _deliver_one(alert.id, http)
+    await NotificationCopyService().store_delivery_error(event, error_rows)
